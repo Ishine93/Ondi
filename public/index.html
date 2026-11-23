@@ -740,8 +740,15 @@
     #zone .segments { flex: 1; }
     #zone .segments button { flex: 1; }
     .panier { bottom: 8px; padding: 10px 12px; }
+    /* Une longue adresse ou un long chemin de dossier passe à la ligne au lieu d'élargir la page (sinon le lecteur et les
+       fenêtres, calés sur la largeur de la page, débordent à droite de l'écran). */
+    footer > * { min-width: 0; overflow-wrap: anywhere; }
   }
+  /* Téléphone en portrait : l'heure est déjà dans la barre d'état du téléphone. Sans elle, la première ligne de la barre
+     (logo, boutons, profil) tient dès 320 px ; avec elle (« 11:59 PM » en anglais, ou sous 353 px), elle passait
+     à la ligne et poussait les onglets sur la page. */
   @media (max-width: 420px) {
+    .nav-heure { display: none; }
   }
   /* Sur téléphone, le clavier du téléphone suffit (le bouton reste si on l'avait activé). */
   @media (max-width: 760px) and (hover: none) {
