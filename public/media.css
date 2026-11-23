@@ -50,6 +50,9 @@
 }
 .ep-champ input:focus { outline: 2px solid var(--bleu); outline-offset: 1px; }
 .ep-case { display: flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; padding: 4px 0; }
+/* Même nom que les cases des épisodes de la recherche (index.html, sur une ligne) : ici le texte passe à la ligne,
+   sinon « Connexion automatique à ce profil sur cet appareil » élargit la fenêtre au-delà d'un écran de téléphone. */
+.ecran-profils .ep-case { white-space: normal; text-align: left; }
 .ep-case input { width: 20px; height: 20px; accent-color: var(--bleu); }
 .ep-galerie { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 10px; max-height: 300px; overflow-y: auto; padding: 4px; }
 .ep-galerie button { border: 0; padding: 0; background: none; cursor: pointer; border-radius: 50%; }
