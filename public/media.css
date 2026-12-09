@@ -188,6 +188,30 @@ body.fiche-ouverte { overflow: hidden; }
 .fm-ep-resume { color: #b9c5d2; font-size: 14px; line-height: 1.5; margin: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .fm-ep-versions { display: flex; flex-wrap: wrap; gap: 6px; }
 .fm-ep-vu { color: var(--vert); font-size: 13px; font-weight: 700; }
+/* Rond « vu » à droite de chaque épisode. */
+.fm-ep-ligne { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.fm-ep-coche {
+  width: 46px; height: 46px; border-radius: 50%; border: 2px solid #ffffff4d; background: #ffffff08; color: #ffffff66;
+  display: grid; place-items: center; cursor: pointer; padding: 0;
+}
+.fm-ep-coche svg { width: 22px; height: 22px; }
+.fm-ep-coche:hover { border-color: #ffffffa0; color: #fff; }
+.fm-ep-coche[aria-pressed="true"] { background: var(--vert); border-color: var(--vert); color: #06281a; }
+.fm-ep-coche:focus-visible { outline: none; box-shadow: 0 0 0 3px #fff; }
+
+/* Supprimer : la liste de ce qu'on peut effacer (une ligne = un seul bouton, pour la télécommande). */
+.sup-liste { display: grid; gap: 8px; }
+.sup-choix {
+  display: grid; gap: 3px; width: 100%; text-align: left; font: inherit; color: var(--texte); cursor: pointer;
+  background: #ffffff0a; border: 1px solid #ffffff1f; border-radius: 11px; padding: 11px 14px;
+}
+.sup-choix:hover, .sup-choix:focus-visible { border-color: #ffffff60; background: #ffffff14; outline: none; }
+.sup-choix:focus-visible { box-shadow: 0 0 0 3px #fff; }
+.sup-choix.tout .sup-titre { color: #ffb3b3; }
+.sup-titre { font-weight: 650; }
+.sup-detail { font-size: 12.5px; color: var(--doux); overflow-wrap: anywhere; }
+.sup-quoi { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.dlg-supprimer .aide { margin: 0; }
 
 /* ---------- lecteur ---------- */
 .lecteur { position: fixed; inset: 0; z-index: 70; background: #000; color: #fff; overflow: hidden; }

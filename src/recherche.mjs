@@ -313,7 +313,10 @@ function collecterFiches(doc, exclus = new Set()) {
       if (p && p.length <= 200 && !TEXTE_GENERIQUE.test(p) && !e.textes.includes(p)) e.textes.push(p);
     }
     if (l.apres && !e.contexte.includes(l.apres)) e.contexte.push(l.apres);
-    if (l.image && !IMAGE_DECORATIVE.test(l.image)) e.image ||= l.image;
+    if (l.image && !IMAGE_DECORATIVE.test(l.image)) {
+      e.image ||= l.image;
+      e.rangImage ??= rang; // place de la carte à affiche (la même fiche peut d'abord paraître en simple texte dans une colonne)
+    }
   });
   return [...entrees.values()].filter((e) => e.textes.length);
 }
@@ -337,7 +340,7 @@ export function extraireNouveautes(doc) {
     .map((e) => {
       const brut = [...e.textes].sort((a, b) => b.length - a.length)[0];
       const autour = [...e.textes.filter((t) => t !== brut), ...e.contexte].join(' ');
-      return { url: e.url, brut, image: e.image, chemin: cheminDe(e.url), forme: formeAdresse(e.url), ...decrireResultat(brut, autour) };
+      return { url: e.url, brut, image: e.image, rangImage: e.rangImage, chemin: cheminDe(e.url), forme: formeAdresse(e.url), ...decrireResultat(brut, autour) };
     })
     .filter((r) => r.langue || r.qualite || r.saison || r.episodes || (r.image && /\d/.test(r.chemin)));
   // Les fiches d'un site ont presque toutes la même forme d'adresse (« ?p=film&id=123-… ») ; le menu
@@ -347,11 +350,15 @@ export function extraireNouveautes(doc) {
   for (const r of fiches) parForme.set(r.forme, (parForme.get(r.forme) || 0) + 1);
   const plusCourante = Math.max(0, ...parForme.values());
   const infos = (r) => r.langue || r.qualite || r.saison || r.episodes;
-  return fiches
-    .filter((r) => parForme.get(r.forme) >= Math.max(3, plusCourante * 0.25) || (r.image && infos(r)))
-    .slice(0, 150)
-    .map(({ forme, ...r }) => r);
+  let gardees = fiches.filter((r) => parForme.get(r.forme) >= Math.max(3, plusCourante * 0.25) || (r.image && infos(r)));
+  // La liste de la page est faite de cartes à affiche ; les colonnes « derniers ajouts » à côté, de simples
+  // liens sans image (et souvent les mêmes sur toutes les pages). Assez de cartes : on ne garde qu'elles,
+  // dans leur ordre sur la page, sinon « Exclusivités » commencerait par les derniers ajouts du site.
+  const cartes = gardees.filter((r) => r.rangImage != null);
+  if (cartes.length >= MIN_CARTES) gardees = cartes.sort((a, b) => a.rangImage - b.rangImage);
+  return gardees.slice(0, 150).map(({ forme, rangImage, ...r }) => r);
 }
+const MIN_CARTES = 6;
 
 // « /films/123-dune.html » → « /films/N » ; « /?p=film&id=123-dune » → « /?id&p ».
 function formeAdresse(url) {
@@ -829,16 +836,11 @@ export async function nouveautes(site, { categorie = null, signal } = {}) {
     try {
       const page = await telecharger(adresse, { signal });
       autoriser(page.url);
-      let resultats = extraireNouveautes(lireHtml(page.html, page.url));
-      // Une rubrique montre souvent aussi des encadrés « derniers films / dernières séries » : on garde
-      // les fiches dont l'adresse porte le nom de la rubrique (« ?p=manga&id=… » pour « mangas »),
-      // sinon celles du bon type (série ou film).
+      const doc = lireHtml(page.html, page.url);
+      let resultats = extraireNouveautes(doc);
       if (adresse !== accueil) {
-        const radical = categorie.valeur.toLowerCase().replace(/s$/, '');
-        const parAdresse = resultats.filter((r) => r.url.toLowerCase().includes(radical));
-        const veutSerie = /serie|manga|anim/i.test(radical) ? true : /film/i.test(radical) ? false : null;
-        if (parAdresse.length) resultats = parAdresse;
-        else if (veutSerie !== null && resultats.some((r) => r.serie === veutSerie)) resultats = resultats.filter((r) => r.serie === veutSerie);
+        resultats = duBonType(resultats, categorie.valeur);
+        resultats = await completerNouveautes(resultats, doc, categorie.valeur, signal);
       }
       if (resultats.length || adresse === accueil) return { site: hoteDe(page.url), resultats, rubrique: adresse !== accueil };
     } catch (e) {
@@ -847,6 +849,58 @@ export async function nouveautes(site, { categorie = null, signal } = {}) {
     }
   }
   throw derniere || new ErreurRecherche("Rien trouvé sur la page d'accueil du site.");
+}
+
+// Une rubrique liste chaque version à part (« Le Petit » 4K, 1080p, 720p…) : 25 fiches ne font parfois que
+// 8 titres. Peu de titres : on ajoute la page 2 de la rubrique, pour une rangée bien remplie.
+const TITRES_VOULUS = 15;
+async function completerNouveautes(resultats, doc, rubrique, signal) {
+  const titres = (liste) => new Set(liste.map((r) => `${normaliser(r.titre)}|${r.saison ?? ''}`)).size;
+  if (!resultats.length || titres(resultats) >= TITRES_VOULUS) return resultats;
+  const { modele } = trouverPagination(doc);
+  const adresse = modele?.replace(/\{page\}/g, '2');
+  if (!adresse || !estAutorise(adresse)) return resultats;
+  try {
+    const page = await telecharger(adresse, { referer: doc.url, signal });
+    const vus = new Set(resultats.map((r) => r.url));
+    const suite = duBonType(extraireNouveautes(lireHtml(page.html, page.url)), rubrique).filter((r) => !vus.has(r.url));
+    return [...resultats, ...suite];
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    return resultats; // la page 2 ne répond pas : la première suffit
+  }
+}
+
+// Une rubrique montre souvent aussi des encadrés « derniers films / dernières séries » : on garde
+// les fiches dont l'adresse porte le nom de la rubrique (« ?p=manga&id=… » pour « mangas »),
+// sinon celles du bon type (série ou film).
+function duBonType(resultats, rubrique) {
+  const radical = String(rubrique || '').toLowerCase().replace(/s$/, '');
+  if (!radical) return resultats;
+  const parAdresse = resultats.filter((r) => r.url.toLowerCase().includes(radical));
+  const veutSerie = /serie|manga|anim/i.test(radical) ? true : /film/i.test(radical) ? false : null;
+  if (parAdresse.length) return parAdresse;
+  if (veutSerie !== null && resultats.some((r) => r.serie === veutSerie)) return resultats.filter((r) => r.serie === veutSerie);
+  return resultats;
+}
+
+// Une page précise du site pour une rangée de l'accueil (« ?p=films&s=exclus » : les exclusivités).
+// L'adresse est relative au site configuré et doit y rester. Rien de reconnu : liste vide (pas de rangée),
+// jamais la page d'accueil à la place.
+export async function nouveautesPage(site, chemin, { rubrique = '', signal } = {}) {
+  const { accueil } = lireSite(site);
+  autoriser(accueil);
+  let u;
+  try {
+    u = new URL(String(chemin || ''), accueil);
+  } catch {
+    throw new ErreurRecherche('Adresse de rangée invalide.');
+  }
+  if (!/^https?:$/.test(u.protocol) || !estAutorise(u.href)) throw new ErreurRecherche("Cette page n'est pas sur le site de recherche configuré.");
+  const page = await telecharger(u.href, { referer: accueil, signal });
+  autoriser(page.url);
+  const resultats = duBonType(extraireNouveautes(lireHtml(page.html, page.url)), rubrique || u.searchParams.get('p') || '');
+  return { site: hoteDe(page.url), resultats };
 }
 
 export async function sourcesDe(site, adresse, { ad, signal } = {}) {

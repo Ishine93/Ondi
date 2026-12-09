@@ -204,6 +204,7 @@ const DICO_EN = {
     'Fermer la fiche': 'Close',
     'Voir la fiche sur le site ↗': 'View page on the site ↗',
     'Voir la fiche ↗': 'View page ↗',
+    "Plus d'options": 'More options',
     'Choisis une version pour voir ses sources.': 'Choose a version to see its sources.',
     'Version': 'Version',
     'Lecture de la fiche et de ses liens…': 'Reading the page and its links…',
@@ -734,6 +735,12 @@ const DICO_EN = {
     '+ Liste d’envies': '+ Wish list',
     'Nouveautés sur tes sources · Films': 'New on your sources · Movies',
     'Nouveautés sur tes sources · Séries': 'New on your sources · TV shows',
+    // ---------- rangées tirées de pages du site (rangeesSite, src/serveur.mjs) ----------
+    'Exclusivités · Films': 'Exclusives · Movies',
+    'Films en 4K': '4K movies',
+    'Séries en 4K': '4K TV shows',
+    'Mangas en VF': 'Anime, French dub',
+    'Mangas en VOSTFR': 'Anime, subtitled',
     // ---------- sources dans la grille et la fiche (public/sources.js) ----------
     '{n} versions sur tes sources': '{n} releases on your sources',
     '{n} version sur tes sources': '{n} release on your sources',

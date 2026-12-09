@@ -194,10 +194,23 @@ export function ficheTmdb(cle, { titre, annee = null, type = 'film' }) {
     if (!resultats.length && annee && !serie) resultats = (await api('/search/movie', { query: titre, language: 'fr-FR' })).results || [];
     // Seulement un titre identique, ou qui commence pareil (« Dune » ne doit pas prendre l'affiche d'un autre film).
     const n = normaliser(titre);
-    const proches = resultats.filter((r) => champs.titres.some((c) => {
-      const t = normaliser(r[c] || '');
+    const ressemble = (brut) => {
+      const t = normaliser(brut || '');
       return t && (t === n || t.startsWith(`${n} `) || n.startsWith(`${t} `));
-    }));
+    };
+    let proches = resultats.filter((r) => champs.titres.some((c) => ressemble(r[c])));
+    // Titre anglais ou romanisé d'une série étrangère (« Melo Movie », « Shuiro no Kamen ») : TMDB la trouve,
+    // mais sous son nom français ou d'origine (« Comme un film », « 朱色の仮面 »). On vérifie dans ses autres
+    // titres connus, pour les deux premiers résultats seulement.
+    if (!proches.length) {
+      for (const r of resultats.slice(0, 2)) {
+        const autres = await api(`/${serie ? 'tv' : 'movie'}/${r.id}/alternative_titles`).catch(() => ({}));
+        if ((autres.results || autres.titles || []).some((x) => ressemble(x.title))) {
+          proches = [r];
+          break;
+        }
+      }
+    }
     const choix = meilleur(proches, titre, annee, champs);
     return choix ? { affiche: img('w342', choix.poster_path), titre: choix[champs.titres[0]] || '', titreOriginal: choix[champs.titres[1]] || '', annee: Number(String(choix[champs.date] || '').slice(0, 4)) || null } : rien;
   })();

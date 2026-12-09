@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Gestionnaire } from './gestionnaire.mjs';
 import { ClientAllDebrid } from './alldebrid.mjs';
 import { estVideo, estEchantillon } from './classer.mjs';
-import { rechercher, nouveautes, viderCacheRecherche, ErreurRecherche } from './recherche.mjs';
+import { rechercher, nouveautes, nouveautesPage, viderCacheRecherche, ErreurRecherche } from './recherche.mjs';
 import { configurerDisponibilite, sourcesFiche, verifierLiens, verifierFiches } from './disponibilite.mjs';
 import { tendances } from './tendances.mjs';
 import { verifierCleTmdb, chercherTitres, saisonsSerie, afficheDe, ficheTmdb, ErreurMeta } from './metadonnees.mjs';
@@ -52,6 +52,14 @@ let brut = {};
 try {
   brut = JSON.parse(fs.readFileSync(FICHIER_CONFIG, 'utf8'));
 } catch {}
+// Pages du site lues pour l'accueil, en plus des nouveautés de chaque rubrique (sites au format « ?p=films&s=… »).
+const RANGEES_SITE = [
+  { nom: 'Exclusivités · Films', adresse: '?p=films&s=exclus', onglets: ['', 'films'] },
+  { nom: 'Films en 4K', adresse: '?p=films&s=ultra-hd-4k', onglets: ['films'] },
+  { nom: 'Séries en 4K', adresse: '?p=series&s=multi-4k', onglets: ['series'] },
+  { nom: 'Mangas en VF', adresse: '?p=mangas&s=vf', onglets: ['mangas'] },
+  { nom: 'Mangas en VOSTFR', adresse: '?p=mangas&s=vostfr', onglets: ['mangas'] },
+];
 const jellyfin = detecterJellyfin();
 // Sans réglage : Vidéos/Ondi/Films et …/Séries (Windows), ~/Movies/Ondi/… (Mac). Une installation d'avant le
 // changement de nom garde son dossier « Débrideur » s'il existe (sinon sa bibliothèque paraîtrait vide).
@@ -87,6 +95,9 @@ const config = {
       ['mangas', 'Mangas'],
     ],
   },
+  // Rangées de l'accueil tirées d'une page précise du site (adresse relative au site), et les onglets où
+  // elles paraissent (« » = Accueil). Une page qui ne donne rien n'affiche pas de rangée.
+  rangeesSite: Array.isArray(brut.rangeesSite) ? brut.rangeesSite : RANGEES_SITE,
 };
 // Dossiers par défaut créés au premier lancement (une installation neuve chez un ami).
 for (const [k, nom] of [['films', 'Films'], ['series', 'Séries']]) {
@@ -102,6 +113,8 @@ function sauverConfig() {
   if (dossierTempPerso) sortie.dossierTemp = dossierTempPerso;
   if (siteRecherche) sortie.siteRecherche = siteRecherche;
   sortie.categoriesRecherche = categoriesRecherche;
+  // Rangées écrites à la main dans config.json seulement : sinon la liste par défaut suit les versions.
+  if (config.rangeesSite !== RANGEES_SITE) sortie.rangeesSite = config.rangeesSite;
   fs.writeFileSync(FICHIER_CONFIG, JSON.stringify(sortie, null, 2));
 }
 if (!fs.existsSync(FICHIER_CONFIG)) sauverConfig();
@@ -331,6 +344,7 @@ function configPublique() {
     simultanes: config.simultanes,
     siteRecherche: config.siteRecherche,
     categoriesRecherche: config.categoriesRecherche,
+    rangeesSite: config.rangeesSite.map(({ nom, onglets }) => ({ nom, onglets })),
     tmdb: !!config.tmdb,
     tmdbFin: config.tmdb ? config.tmdb.slice(-4) : '',
     profilVersions: config.profilVersions,
@@ -450,6 +464,11 @@ const serveur = http.createServer(async (req, res) => {
       if (p === '/api/tendances') {
         const type = url.searchParams.get('type') === 'series' ? 'series' : 'films';
         return json(res, 200, { rangees: await tendances(type) });
+      }
+      if (p === '/api/accueil' && url.searchParams.has('rangee')) {
+        const r = config.rangeesSite[parseInt(url.searchParams.get('rangee'), 10)];
+        if (!r?.adresse) return json(res, 404, { erreur: 'Rangée inconnue.' });
+        return repondreRecherche(res, () => nouveautesPage(config.siteRecherche, r.adresse));
       }
       if (p === '/api/accueil') {
         const { parametre, choix = [] } = config.categoriesRecherche || {};
@@ -666,6 +685,25 @@ const serveur = http.createServer(async (req, res) => {
       const b = await lireJson(req);
       scanner({ forcerMeta: !!b.infos });
       return json(res, 200, { ok: true });
+    }
+    // Effacer des versions d'un film ou d'une série (la page a demandé deux confirmations) : le fichier quitte le
+    // PC, donc la bibliothèque de tous les appareils. Les lectures de ce fichier s'arrêtent d'abord.
+    if (req.method === 'POST' && p === '/api/bibliotheque/supprimer') {
+      const b = await lireJson(req);
+      const cle = String(b.cle || '');
+      const siens = new Set(bibliotheque.fichiersDe(cle) || []);
+      const ids = [].concat(b.versions || []).filter((id) => typeof id === 'string' && siens.has(id)).slice(0, 2000);
+      if (!ids.length) return json(res, 400, { erreur: 'Rien à supprimer.' });
+      for (const id of ids) await lecture.liberer(id);
+      try {
+        const r = bibliotheque.supprimer(cle, ids);
+        for (const id of ids) lecture.oublier(id);
+        // Un parcours en cours a listé les fichiers avant l'effacement : on relit derrière lui.
+        if (bibliotheque.scan.enCours) planifierRescan();
+        return json(res, 200, r);
+      } catch (e) {
+        return json(res, 409, { erreur: e.message });
+      }
     }
 
     if (req.method === 'POST' && p === '/api/jobs') {

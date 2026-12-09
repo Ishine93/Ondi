@@ -163,6 +163,41 @@ export class Lecture {
     for (const p of this.actifs) p.kill('SIGKILL');
   }
 
+  // Un fichier va être effacé : tout ce qui le lit (flux en cours, sous-titres) s'arrête. Tenue une fois les
+  // processus arrêtés (Windows refuse d'effacer un fichier qu'ffmpeg a ouvert), 3 s au plus.
+  liberer(fichierId) {
+    const fins = [];
+    const attendre = (p) => p && p.exitCode === null && fins.push(new Promise((ok) => p.once('close', ok)));
+    for (const [id, s] of this.sessions) {
+      if (s.fichierId !== fichierId) continue;
+      if (s.processus) {
+        attendre(s.processus);
+        s.processus.kill('SIGKILL');
+      }
+      this.sessions.delete(id);
+    }
+    const ex = this.processusExtraction.get(fichierId);
+    if (ex) {
+      ex.interrompue = true;
+      attendre(ex);
+      ex.kill('SIGKILL');
+    }
+    for (const w of [...this.fenetres.values()]) {
+      if (w.fichierId !== fichierId) continue;
+      attendre(w.processus);
+      this.fermerFenetre(w);
+    }
+    return Promise.race([Promise.all(fins), new Promise((ok) => setTimeout(ok, 3000))]);
+  }
+
+  // Fichier effacé : ses sous-titres préparés aussi.
+  oublier(fichierId) {
+    this.echecs.delete(fichierId);
+    try {
+      for (const n of fs.readdirSync(this.dossierSousTitres)) if (n.startsWith(`${fichierId}-`)) fs.rmSync(path.join(this.dossierSousTitres, n), { force: true });
+    } catch {}
+  }
+
   // ---------- choix du mode ----------
 
   async preparer({ fichierId, position = 0, audio, qualite = 'auto', caps = {}, sousTitreImage = null }) {

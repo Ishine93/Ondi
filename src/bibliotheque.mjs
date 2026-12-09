@@ -414,4 +414,67 @@ export class Bibliotheque {
   fichier(id) {
     return this.fichiers[id] || null;
   }
+
+  // Fichiers (versions) d'un film ou d'une série : ceux qu'on peut effacer depuis sa fiche.
+  fichiersDe(cle) {
+    const { films, series } = this.regrouper();
+    const g = films.get(cle) || series.get(cle);
+    if (!g) return null;
+    return g.type === 'film' ? [...g.fichiers] : [...g.saisons.values()].flatMap((eps) => [...eps.values()].flat());
+  }
+
+  // Efface des versions d'un film ou d'une série (fiche → Supprimer, confirmé deux fois). Seulement des
+  // fichiers de ce contenu, rangés dans un dossier de la bibliothèque ; les sous-titres posés à côté partent
+  // avec, et les dossiers vidés aussi (jamais le dossier Films ou Séries lui-même). Rend ce qui a été effacé.
+  supprimer(cle, ids) {
+    const siens = new Set(this.fichiersDe(cle) || []);
+    if (!siens.size) throw new Error('Introuvable dans la bibliothèque.');
+    const choisis = [...new Set(ids)].filter((id) => siens.has(id));
+    if (!choisis.length) throw new Error('Rien à supprimer.');
+    const racines = [this.config.dossiers.films, this.config.dossiers.series, this.config.dossiers.mangas].filter(Boolean).map((r) => path.resolve(r));
+    const racineDe = (chemin) =>
+      racines.find((r) => {
+        const rel = path.relative(r, chemin);
+        return rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+      });
+    const effaces = [];
+    let octets = 0;
+    try {
+      for (const id of choisis) {
+        const f = this.fichiers[id];
+        const chemin = path.resolve(f.chemin);
+        const racine = racineDe(chemin);
+        if (!racine) throw new Error(`« ${path.basename(chemin)} » n'est pas dans un dossier de la bibliothèque : il n'a pas été effacé.`);
+        try {
+          fs.rmSync(chemin, { force: true });
+        } catch (e) {
+          if (['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) throw new Error(`« ${path.basename(chemin)} » est encore ouvert par un programme : réessaie dans un instant.`);
+          throw new Error(`« ${path.basename(chemin)} » n'a pas pu être effacé (${e.code || e.message}).`);
+        }
+        for (const x of f.externes || []) {
+          try {
+            fs.rmSync(x.chemin, { force: true });
+          } catch {}
+        }
+        octets += f.taille || 0;
+        effaces.push(f.rel);
+        delete this.fichiers[id];
+        for (let d = path.dirname(chemin); d !== racine && racineDe(d); d = path.dirname(d)) {
+          try {
+            fs.rmdirSync(d); // seulement s'il est vide
+          } catch {
+            break;
+          }
+        }
+      }
+    } finally {
+      if (effaces.length) {
+        this.journal(`Bibliothèque : ${effaces.length} fichier(s) effacé(s) à la demande (${effaces.join(', ')})`);
+        this.vue = null;
+        this.sauver();
+        this.surChangement();
+      }
+    }
+    return { effaces, octets };
+  }
 }

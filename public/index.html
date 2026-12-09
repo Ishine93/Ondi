@@ -435,6 +435,15 @@
   .detail-puces { display: flex; flex-wrap: wrap; gap: 6px; }
   .detail-puces .puce { font-size: 12.5px; padding: 3px 10px; }
   .detail-actions { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 10px; }
+  .detail-plus { position: relative; }
+  .detail-plus-bouton { padding-left: 12px; padding-right: 12px; }
+  .detail-plus-bouton svg { width: 20px; height: 20px; }
+  .detail-menu {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; min-width: 240px; padding: 6px; border-radius: 12px;
+    background: var(--surface); border: 1px solid #ffffff26; box-shadow: 0 14px 40px #000c;
+  }
+  .detail-menu a { display: block; padding: 10px 12px; border-radius: 8px; color: var(--texte); text-decoration: none; font-weight: 600; white-space: nowrap; }
+  .detail-menu a:hover, .detail-menu a:focus-visible { background: #ffffff14; outline: none; }
   .detail-corps { position: relative; max-width: 1400px; margin: 0 auto; display: grid; gap: 24px; }
   .detail-corps .r-sources { border: 0; padding: 0; display: grid; gap: 28px; }
   .detail-corps .r-sources .aide a { color: var(--bleu); }
@@ -1197,7 +1206,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
     <div class="detail-hero">
-      <img id="detailAffiche" class="detail-affiche" alt="" referrerpolicy="no-referrer" hidden>
+      <img id="detailAffiche" class="detail-affiche" alt="" referrerpolicy="no-referrer" onerror="this.hidden = true" hidden>
       <div class="detail-infos">
         <h1 id="detailTitre"></h1>
         <p id="detailMeta" class="detail-meta"></p>
@@ -1207,7 +1216,15 @@
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>
             <span>Regarder ma version</span>
           </button>
-          <a id="detailFiche" class="bouton verre" target="_blank" rel="noopener noreferrer">Voir la fiche sur le site ↗</a>
+          <!-- Lien vers le site rangé derrière « ⋯ » (PC, téléphone) ; absent sur la télé, où il ouvrait le site. -->
+          <div id="detailPlus" class="detail-plus" hidden>
+            <button id="detailPlusBouton" class="bouton verre detail-plus-bouton" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="detailMenu" title="Plus d'options" aria-label="Plus d'options">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+            </button>
+            <div id="detailMenu" class="detail-menu" role="menu" hidden>
+              <a id="detailFiche" role="menuitem" target="_blank" rel="noopener noreferrer">Voir la fiche sur le site ↗</a>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -2591,11 +2608,15 @@ addEventListener('popstate', () => {
 
 // ---------- accueil : affiche à la une et rangées ----------
 
-const cacheRubriques = new Map(); // rubrique → { expire, promesse }
+const cacheRubriques = new Map(); // rubrique (ou « rangee:N ») → { expire, promesse }
+// Rangée tirée d'une page précise du site (Réglages côté serveur : rangeesSite), même cache que les rubriques.
+const nouveautesRangee = (n) => nouveautesRubrique(`rangee:${n}`);
 function nouveautesRubrique(valeur) {
   const c = cacheRubriques.get(valeur);
   if (c && Date.now() < c.expire) return c.promesse;
-  const promesse = api(`/api/accueil${valeur ? `?cat=${encodeURIComponent(valeur)}` : ''}`).then((r) => {
+  const rangee = /^rangee:(\d+)$/.exec(valeur);
+  const adresse = rangee ? `/api/accueil?rangee=${rangee[1]}` : `/api/accueil${valeur ? `?cat=${encodeURIComponent(valeur)}` : ''}`;
+  const promesse = api(adresse).then((r) => {
     const groupes = [];
     for (const x of r.resultats) {
       const g = contenuDe(x);
@@ -2922,9 +2943,12 @@ async function construireAccueil(rubrique) {
 
   const profilAuDepart = jetonProfil;
   const persoPromis = rangeesPerso(rubrique);
-  const [sites, tendancesListes] = await Promise.all([
+  // Pages précises du site prévues pour cet onglet (« Exclusivités · Films », « Séries en 4K »…).
+  const pagesSite = site ? (dernier.config?.rangeesSite || []).map((r, n) => ({ ...r, n })).filter((r) => (r.onglets || []).includes(rubrique)) : [];
+  const [sites, tendancesListes, extras] = await Promise.all([
     site ? Promise.all(rubriques.map(async (v) => ({ v, nom: nomDe(v), groupes: await nouveautesRubrique(v).catch(() => []) }))) : Promise.resolve([]),
     Promise.all(typesTendances.map((x) => tendancesType(x).catch(() => []))),
+    Promise.all(pagesSite.map(async (r) => ({ titre: r.nom, groupes: await nouveautesRangee(r.n).catch(() => []) }))),
   ]);
   if (jeton !== accueilEnCours) return;
   const tendancesFilms = typesTendances.includes('films') ? tendancesListes[typesTendances.indexOf('films')] : [];
@@ -2932,11 +2956,14 @@ async function construireAccueil(rubrique) {
   const top = (liste, id) => liste.find((r) => r.id === id);
 
   // Chaque rangée est une recette : ses dizaines d'affiches ne sont fabriquées qu'au moment de l'afficher.
-  for (const s of sites) for (const g of s.groupes) majGroupe(g); // genres et années, connus avant de composer les rangées
+  for (const s of [...sites, ...extras]) for (const g of s.groupes) majGroupe(g); // genres et années, connus avant de composer les rangées
   const lignes = [];
   const ligneSite = (s) =>
     s?.groupes.length &&
-    (() => rangee(s.nom ? `Nouveautés · ${s.nom}` : 'Nouveautés', s.groupes.map((g) => carteContenu(g)), { info: `${s.groupes.length} sur ${hoteDe(dernier.config.siteRecherche)}` }));
+    (() => rangee(s.titre || (s.nom ? `Nouveautés · ${s.nom}` : 'Nouveautés'), s.groupes.map((g) => carteContenu(g)), { info: `${s.groupes.length} sur ${hoteDe(dernier.config.siteRecherche)}` }));
+  // Une page qui ne montre que ce que montre déjà la rubrique (site qui ignore « &s=… ») ne fait pas de rangée.
+  const lignesExtras = () =>
+    extras.filter((x) => !sites.some((s) => s.groupes.length && x.groupes.every((g) => s.groupes.includes(g)))).map(ligneSite);
   const ligneTendance = (r) =>
     r && (() => rangee(r.titre, r.items.map((it, i) => carteSuggestion(it, r.numerote ? i + 1 : 0)), { numerote: r.numerote, info: r.numerote ? 'iTunes Store' : '' }));
   // Genres des nouveautés du site (au moins 4 titres), pour une rubrique précise.
@@ -2952,7 +2979,7 @@ async function construireAccueil(rubrique) {
 
   const parType = (x) => sites.find((s) => type(s.v) === x);
   if (!rubrique) {
-    lignes.push(ligneSite(parType('films') || sites[0]), ligneTendance(top(tendancesFilms, 'top')));
+    lignes.push(ligneSite(parType('films') || sites[0]), ...lignesExtras(), ligneTendance(top(tendancesFilms, 'top')));
     lignes.push(ligneSite(parType('series')), ligneTendance(top(tendancesSeries, 'series')));
     lignes.push(ligneSite(parType('mangas')));
     for (const s of sites) if (![parType('films'), parType('series'), parType('mangas'), sites[0]].includes(s)) lignes.push(ligneSite(s));
@@ -2962,7 +2989,7 @@ async function construireAccueil(rubrique) {
     for (let i = 0; i < Math.max(genresFilms.length, genresSeries.length); i++) lignes.push(ligneTendance(genresFilms[i]), ligneTendance(genresSeries[i]));
   } else {
     const s = sites[0];
-    lignes.push(ligneSite(s));
+    lignes.push(ligneSite(s), ...lignesExtras());
     if (t === 'series') lignes.push(ligneTendance(top(tendancesSeries, 'series')));
     else if (t !== 'mangas') lignes.push(ligneTendance(top(tendancesFilms, 'top')));
     lignes.push(...lignesGenres(s?.groupes || []));
@@ -2995,7 +3022,7 @@ async function construireAccueil(rubrique) {
   const topFilms = top(tendancesFilms, 'top')?.items || [];
   const topSeries = top(tendancesSeries, 'series')?.items || [];
   let hero = [];
-  if (t === 'mangas' || (!topFilms.length && !topSeries.length)) hero = (sites[0]?.groupes || []).filter((g) => imageDe(g)).map((g) => heroDepuisContenu(g, 'Nouveauté'));
+  if (t === 'mangas' || (!topFilms.length && !topSeries.length)) hero = (sites[0]?.groupes || []).filter((g) => imageSite(g)).map((g) => heroDepuisContenu(g, 'Nouveauté'));
   else if (t === 'series') hero = topSeries.map((it, i) => heroDepuisTendance(it, `N°${i + 1} des séries en France`));
   else hero = topFilms.map((it, i) => heroDepuisTendance(it, `N°${i + 1} des films en France`));
   afficherHero(hero);
@@ -3241,10 +3268,23 @@ function voisinParMesure(depuis, touche) {
   return meilleur;
 }
 
+// Épisodes d'une fiche de la bibliothèque (une ligne = l'épisode + son rond « vu » à droite) : Haut / Bas restent dans
+// la même colonne, d'un épisode à l'autre ou d'un rond à l'autre. Mesurer envoyait du rond à l'épisode d'en dessous,
+// plus proche que le rond suivant, centré dans une ligne haute. Rend undefined hors de la liste ou à ses bouts.
+function voisinDeLigne(depuis, touche) {
+  if (touche !== 'ArrowUp' && touche !== 'ArrowDown') return undefined;
+  const ligne = depuis.parentElement;
+  if (!ligne?.classList.contains('fm-ep-ligne')) return undefined;
+  const autre = touche === 'ArrowDown' ? ligne.nextElementSibling : ligne.previousElementSibling;
+  if (!autre?.classList.contains('fm-ep-ligne')) return undefined;
+  return autre.querySelector(depuis.classList.contains('fm-ep-coche') ? '.fm-ep-coche' : '.fm-episode') || undefined;
+}
+
 function prochainFocus(depuis, touche) {
   const pas = chemin[chemin.length - 1];
   if (pas && pas.vers === depuis && TOUCHE_OPPOSEE[pas.touche] === touche && racinesNavigation().some((r) => r.contains(pas.de)) && choisissable(pas.de)) return pas.de;
-  const voisin = voisinDeRangee(depuis, touche);
+  let voisin = voisinDeRangee(depuis, touche);
+  if (voisin === undefined) voisin = voisinDeLigne(depuis, touche);
   return voisin !== undefined ? voisin : voisinParMesure(depuis, touche);
 }
 const champTexte = (el) => el.matches('input[type="search"], input[type="text"], input[type="number"], input[type="password"], input:not([type])');
@@ -3907,7 +3947,14 @@ function construireGroupe(g) {
 
 const puceLangue = (v) => element('span', `puce langue l-${v.familles?.[0] || 'vo'}`, v.langue);
 const trierSaisons = (vs) => [...vs].sort((a, b) => (a.saisonNum ?? 1e6) - (b.saisonNum ?? 1e6));
-const imageDe = (g) => g.versions.find((v) => v.image)?.image || '';
+const imageSite = (g) => g.versions.find((v) => v.image)?.image || '';
+// Fiche sans affiche sur le site (simple lien dans une liste) : celle de TMDB, si une clé est enregistrée.
+const imageDe = (g) => {
+  const titre = g.versions[0]?.titre;
+  if (imageSite(g) || !titre || !dernier.config?.tmdb) return imageSite(g);
+  const annee = g.annee || Number(g.versions[0].annee) || '';
+  return `/api/sources/affiche?titre=${encodeURIComponent(sansAnnee(titre))}${annee ? `&annee=${annee}` : ''}&type=${g.versions.some((v) => v.serie) ? 'serie' : 'film'}`;
+};
 // Versions d'un contenu : les fiches du site, plus ce que les sources de recherche en ont (public/sources.js).
 const nombreVersions = (g, vs) => vs.filter((v) => !v.deSource).length + (g.sources?.length || 0);
 
@@ -4079,7 +4126,7 @@ function majEnteteDetail(g) {
   $('#detailFond').style.backgroundImage = image && !grandAffichage() ? `url("${image.replace(/"/g, '%22')}")` : '';
   poserFondFlou($('#detailFond'), grandAffichage() ? image : '', { flou: 44, teinte: 'saturate(1.3) brightness(.55)', zoom: 1, haut: 0.25, fondu: 0.35 });
   $('#detailAffiche').hidden = !image;
-  if (image && $('#detailAffiche').src !== image) $('#detailAffiche').src = image;
+  if (image && $('#detailAffiche').src !== new URL(image, location.href).href) $('#detailAffiche').src = image;
   $('#detailTitre').textContent = v0.titre;
   const saisons = unique(trierSaisons(vs).map((v) => v.saison));
   const genres = [...g.genres.values()].slice(0, 3).join(', ');
@@ -4102,9 +4149,31 @@ function majEnteteDetail(g) {
   $('#detailLocal').hidden = !g.local;
   $('#detailLocal span').textContent = g.serie ? 'Reprendre la série' : 'Regarder ma version';
   const fiche = vs.find((v) => v.url === g.choisie && !v.deSource) || vs.find((v) => !v.deSource);
-  $('#detailFiche').hidden = !fiche;
+  $('#detailPlus').hidden = !fiche || !lienSiteVisible();
+  fermerMenuDetail();
   if (fiche) $('#detailFiche').href = fiche.url;
 }
+
+// Ouvrir le site dans un navigateur : utile au PC ou au téléphone, jamais sur la télé (il prenait tout l'écran).
+const lienSiteVisible = () => !dansAppliTele && !grandAffichage();
+function fermerMenuDetail() {
+  $('#detailMenu').hidden = true;
+  $('#detailPlusBouton').setAttribute('aria-expanded', 'false');
+}
+$('#detailPlusBouton').addEventListener('click', () => {
+  const ouvrir = $('#detailMenu').hidden;
+  $('#detailMenu').hidden = !ouvrir;
+  $('#detailPlusBouton').setAttribute('aria-expanded', String(ouvrir));
+  if (ouvrir && modeClavier) $('#detailFiche').focus();
+});
+$('#detailFiche').addEventListener('click', () => setTimeout(fermerMenuDetail));
+document.addEventListener('pointerdown', (e) => !$('#detailMenu').hidden && !e.target.closest('#detailPlus') && fermerMenuDetail());
+$('#detailPlus').addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('#detailMenu').hidden) return;
+  e.stopPropagation(); // Échap ferme le menu, pas la fiche
+  fermerMenuDetail();
+  $('#detailPlusBouton').focus();
+});
 
 function ouvrirDetail(g, depuis = document.activeElement) {
   const dejaOuvert = !!detailOuvert;
@@ -4705,7 +4774,7 @@ async function chargerSources(g, x) {
     reessayer.type = 'button';
     reessayer.addEventListener('click', () => chargerSources(g, x));
     const pied = element('div', 'r-pied');
-    pied.append(element('span', 'r-choix ko', e.message), lienFiche(x.url), reessayer);
+    pied.append(element('span', 'r-choix ko', e.message), ...(lienSiteVisible() ? [lienFiche(x.url)] : []), reessayer);
     bloc.replaceChildren(pied);
   }
 }

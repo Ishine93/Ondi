@@ -151,6 +151,20 @@ http
         : `<h1>Aucun résultat</h1><p>Rien trouvé pour « ${echapper(brut)} ».</p>`;
       return html(200, page('Recherche', contenu));
     }
+    // Sous-rubriques comme « ?p=films&s=exclus » (rangées en plus de l'accueil d'Ondi).
+    const sous = url.searchParams.get('s');
+    if (url.pathname === '/' && sous) {
+      const rub = url.searchParams.get('p');
+      const garde = {
+        exclus: (f) => [1, 3, 9, 5, 8, 100, 101, 102].includes(f.id),
+        'ultra-hd-4k': (f) => /4K/.test(f.qualite || ''),
+        'multi-4k': (f) => /MULTI/.test(f.qualite || ''),
+        vf: (f) => /VF|FRENCH/.test(f.qualite || ''),
+        vostfr: (f) => /VOSTFR/.test(f.qualite || ''),
+      }[sous] || (() => false);
+      const liste = CATALOGUE.filter((f) => (!rub || f.rubrique === rub) && garde(f));
+      return html(200, page(`${rub} - ${sous}`, `<h1>${echapper(`${rub} - ${sous}`)}</h1>${liste.map(carte).join('')}`));
+    }
     if (url.pathname === '/') return html(200, page('Accueil', `<h1>Nouveautés</h1>${CATALOGUE.slice(0, 8).map(carte).join('')}`));
     const img = url.pathname.match(/^\/img\/(\d+)\.svg$/);
     if (img) {

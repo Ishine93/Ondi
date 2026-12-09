@@ -247,7 +247,12 @@ function construireLecteur() {
       basculerLecture();
     }
   });
-  video.addEventListener('dblclick', () => basculerPleinEcran());
+  // Écouteurs de cette vidéo : sans effet dès qu'elle n'est plus celle du lecteur ouvert (épisode suivant lancé,
+  // lecteur fermé). Ils lisent l'état global L : un événement tardif de l'ancienne vidéo pourrait enregistrer la
+  // position 0 du nouvel épisode, garder ses boutons affichés ou relancer son flux (« ended », « error »). Par
+  // précaution : video.load() à la fermeture supprime déjà en principe ses événements en attente (jamais vu en vrai).
+  const ecouter = (type, f) => video.addEventListener(type, (e) => L?.video === video && f(e));
+  ecouter('dblclick', () => basculerPleinEcran());
   let glisse = false;
   const positionDe = (e) => {
     const r = piste.getBoundingClientRect();
@@ -275,8 +280,9 @@ function construireLecteur() {
   });
 
   // Vidéo.
-  video.addEventListener('playing', () => {
+  ecouter('playing', () => {
     attente.hidden = true;
+    if (!L.aJoue) L.premiereImage = performance.now();
     L.aJoue = true;
     clearTimeout(L.gardeImage);
     clearTimeout(L.surveillance);
@@ -287,7 +293,7 @@ function construireLecteur() {
     planifierMasquage();
   });
   // Flux bloqué (Wi-Fi qui décroche, PC occupé) : au bout de 15 s on le relance au même endroit.
-  video.addEventListener('waiting', () => {
+  ecouter('waiting', () => {
     attente.hidden = false;
     clearTimeout(L.surveillance);
     const etat = L;
@@ -295,13 +301,13 @@ function construireLecteur() {
       if (L === etat && etat.video.readyState < 3 && !etat.video.paused && etat.cible == null) reprendreFlux(t('Lecture bloquée : reprise…'));
     }, 15_000);
   });
-  video.addEventListener('pause', () => {
+  ecouter('pause', () => {
     majBoutonLecture();
     montrerControles(true);
     sauverPosition(true);
   });
-  video.addEventListener('timeupdate', () => avancer());
-  video.addEventListener('ended', () => {
+  ecouter('timeupdate', () => avancer());
+  ecouter('ended', () => {
     // Fin des données avant la fin du film : le flux a été coupé (réseau, PC), ce n'est pas la fin.
     if (L.session?.mode !== 'direct' && L.duree - tempsActuel() > 40) {
       signaler('flux terminé avant la fin, reprise');
@@ -315,7 +321,7 @@ function construireLecteur() {
     if (presenceDouteuse()) return demanderPresence(s);
     lireSuivant();
   });
-  video.addEventListener('error', () => erreurVideo());
+  ecouter('error', () => erreurVideo());
   L.surveillancePosition = setInterval(echantillonner, 250);
   montrerControles();
 }
@@ -513,10 +519,18 @@ function signaler(quoi, position = tempsActuel()) {
   api('/api/lecture/journal', { method: 'POST', body: JSON.stringify({ quoi, position, mode: L.session?.mode, tele: L.caps.tele }) }).catch(() => {});
 }
 
+// La vidéo démarre (épisode qui commence, flux relancé après un saut) : pas encore d'image, ou depuis moins d'une
+// seconde. On ne la met pas en pause : la télé Samsung, mise en pause avant sa première image, ne l'affichait jamais
+// et la roue tournait sans fin ; c'était le second appui sur OK juste après « Oui » de « Voulez-vous continuer à
+// regarder ? » (appui en double, ou répété parce que rien ne semblait se passer).
+const demarrage = () => !!L && (!L.aJoue || performance.now() - (L.premiereImage || 0) < 1000);
+
+// Lecture / pause. Une vidéo restée arrêtée avant de démarrer (lecture automatique refusée) se relance.
 function basculerLecture() {
   if (!L) return;
-  if (L.video.paused) L.video.play().catch(() => {});
-  else L.video.pause();
+  if (L.video.paused) {
+    if (L.session || L.aJoue) L.video.play().catch(() => {});
+  } else if (!demarrage()) L.video.pause();
 }
 function majBoutonLecture() {
   if (!L) return;
@@ -971,6 +985,9 @@ document.addEventListener(
       e.stopPropagation();
     };
     const retourTouche = e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack' || e.keyCode === 461 || e.keyCode === 10009 || e.key === 'Backspace';
+    // OK (ou Lecture / Pause) tenu : la télécommande répète la touche. Un seul appui compte, sinon la vidéo qui
+    // démarre passe de lecture à pause à chaque répétition.
+    if (e.repeat && (e.key === 'Enter' || media === 'pp' || media === 'lecture' || media === 'pause')) return stop();
     // « Voulez-vous continuer à regarder ? » : Oui / Non aux flèches, OK, Retour = Non.
     if (L.presence) {
       stop();
@@ -985,7 +1002,7 @@ document.addEventListener(
       montrerControles();
       if (media === 'pp') basculerLecture();
       else if (media === 'lecture') L.video.play().catch(() => {});
-      else if (media === 'pause') L.video.pause();
+      else if (media === 'pause' && !demarrage()) L.video.pause();
       else if (media === 'stop') fermerLecteur();
       else if (media === 'avance') sauterEnRafale(1, 30);
       else if (media === 'recul') sauterEnRafale(-1, 30);

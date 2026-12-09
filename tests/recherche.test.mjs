@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
   lireHtml, trouverBarre, requeteRecherche, extraireResultats, extraireSources, classerLien, motsCles, decoderEntites, lireSite,
-  trouverPagination, rechercher,
+  trouverPagination, rechercher, extraireNouveautes,
 } from '../src/recherche.mjs';
 
 const HEBERGEURS = {
@@ -287,4 +287,22 @@ test('lireSite', () => {
   assert.deepEqual(lireSite('https://site.test/recherche?q={q}'), { modele: 'https://site.test/recherche?q={q}', accueil: 'https://site.test/' });
   assert.throws(() => lireSite(''), /Réglages/);
   assert.throws(() => lireSite('ftp://site.test'), /invalide/);
+});
+
+test('extraireNouveautes : la liste à affiches de la page, pas la colonne « derniers ajouts »', () => {
+  // Comme sur le vrai site : la colonne en simple texte vient avant la liste dans la page, et une
+  // fiche peut paraître dans les deux (« Le Petit »).
+  const colonne = ['Derrière les palmiers WEB-DL 1080p FRENCH', 'Le Petit WEB-DL 4K MULTI', 'South Park VOSTFR Saison 29']
+    .map((x, i) => `<li><a href="/?p=${i === 2 ? 'serie' : 'film'}&amp;id=${900 + i}-x">${x}</a></li>`)
+    .join('');
+  const cartes = ['Le Petit', "L'Odyssée", 'Resident Evil', 'Toy Story 5', 'Scary Movie', 'Duel', 'Street Fighter']
+    .map((x, i) => `<a class="top-last" href="/?p=film&amp;id=${i === 0 ? 901 : 100 + i}-x"><img src="/img/films/${i}.webp" alt="${x}"><span>${x}</span><span>TRUEFRENCH WEB-DL 4K</span></a>`)
+    .join('');
+  const doc = lireHtml(`<div id="gauche"><ul>${colonne}</ul></div><div id="contenu"><div>Films - Exclusivités</div>${cartes}</div>`, 'https://site.test/?p=films&s=exclus');
+  const r = extraireNouveautes(doc);
+  assert.deepEqual(r.map((x) => x.titre), ['Le Petit', "L'Odyssée", 'Resident Evil', 'Toy Story 5', 'Scary Movie', 'Duel', 'Street Fighter']);
+  assert.ok(r.every((x) => x.image));
+  // Trop peu de cartes à affiche (site en simple liste) : tout est gardé comme avant.
+  const peu = lireHtml(`<ul>${colonne}</ul>${cartes.split('</a>').slice(0, 2).join('</a>')}</a>`, 'https://site.test/?p=films');
+  assert.ok(extraireNouveautes(peu).length >= 4);
 });

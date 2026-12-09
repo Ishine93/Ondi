@@ -54,6 +54,7 @@ async function montrerBiblioRecherche(q) {
 const ICONE_LECTURE = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></svg>';
 const ICONE_FERMER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 const ICONE_VU = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>';
+const ICONE_POUBELLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
 
 // ---------- formats ----------
 
@@ -527,9 +528,9 @@ function rendreFiche({ focus = false } = {}) {
       progres.append(barreLecture(pourcent(hf)), reste);
     } else actions.append(bouton(t('Lecture'), 'principal', () => lireFilm(f, v, 0), ICONE_LECTURE));
     actions.append(
-      bouton(hf?.vu ? t('Vu') : t('Marquer comme vu'), 'verre', async () => {
+      bouton(hf?.vu ? t('Vu') : t('Marquer comme vu'), 'verre fm-vu', async () => {
         await api('/api/historique/vu', { method: 'POST', body: JSON.stringify({ cles: [f.cleLecture], vu: !hf?.vu }) });
-        await rechargerFiche();
+        await rechargerFiche({ refocus: '.fm-vu' });
       }, ICONE_VU),
     );
   } else if (f.saisons.length) {
@@ -544,6 +545,8 @@ function rendreFiche({ focus = false } = {}) {
       progres.append(barreLecture(pourcent(he)), reste);
     }
   }
+  // Mauvaise version, fichier abîmé… : l'effacer du PC (deux confirmations), donc de tous les appareils.
+  if (f.versions?.length || f.saisons?.length) actions.append(bouton(t('Supprimer…'), 'verre fm-supprimer', () => demanderSuppression(f), ICONE_POUBELLE));
   haut.append(actions);
   if (progres) haut.append(progres);
 
@@ -656,11 +659,11 @@ function sectionEpisodes(f) {
   const saison = f.saisons.find((x) => x.numero === ficheMedia.saison);
   const tete = element('div', 'fm-actions');
   const tousVus = saison.episodes.every((e) => h[e.cleLecture]?.vu);
-  const marquer = element('button', 'bouton petit', tousVus ? t('Marquer la saison comme non vue') : t('Marquer la saison comme vue'));
+  const marquer = element('button', 'bouton petit fm-vu-saison', tousVus ? t('Marquer la saison comme non vue') : t('Marquer la saison comme vue'));
   marquer.type = 'button';
   marquer.addEventListener('click', async () => {
     await api('/api/historique/vu', { method: 'POST', body: JSON.stringify({ cles: saison.episodes.map((e) => e.cleLecture), vu: !tousVus }) });
-    await rechargerFiche();
+    await rechargerFiche({ refocus: '.fm-vu-saison' });
   });
   tete.append(marquer);
   if (saison.nbEpisodesTotal && saison.nbEpisodesTotal > saison.episodes.length) tete.append(element('span', 'aide', t('{n} sur {m} épisodes téléchargés', { n: saison.episodes.length, m: saison.nbEpisodesTotal })));
@@ -695,19 +698,182 @@ function sectionEpisodes(f) {
     texte.append(bas);
     b.append(image, texte);
     b.addEventListener('click', () => lireEpisode(f, e.cleLecture, he?.vu ? 0 : he?.position || 0));
-    liste.append(b);
+    // Vu / pas vu, épisode par épisode : un rond à droite de la ligne (Droite y mène à la télécommande ; Haut et
+    // Bas passent d'un rond à l'autre, et d'un épisode à l'autre).
+    const coche = element('button', 'fm-ep-coche');
+    coche.type = 'button';
+    coche.dataset.cle = e.cleLecture;
+    coche.innerHTML = ICONE_VU;
+    coche.setAttribute('aria-pressed', String(!!he?.vu));
+    coche.title = he?.vu ? t('Marquer comme non vu') : t('Marquer comme vu');
+    coche.setAttribute('aria-label', `${coche.title} : ${t('Épisode {n}', { n: e.numero })}`);
+    coche.addEventListener('click', async () => {
+      coche.setAttribute('aria-pressed', String(!he?.vu)); // tout de suite, sans attendre le serveur
+      try {
+        await api('/api/historique/vu', { method: 'POST', body: JSON.stringify({ cles: [e.cleLecture], vu: !he?.vu }) });
+      } catch {}
+      await rechargerFiche({ refocus: `.fm-ep-coche[data-cle="${CSS.escape(e.cleLecture)}"]` });
+    });
+    const ligne = element('div', 'fm-ep-ligne');
+    ligne.append(b, coche);
+    liste.append(ligne);
   }
   s.append(liste);
   return s;
 }
 
-async function rechargerFiche() {
+// refocus : ce qui avait la sélection (bouton « Vu », rond d'un épisode) la retrouve une fois la fiche redessinée.
+async function rechargerFiche({ refocus = '' } = {}) {
   if (!ficheMedia) return;
   try {
     ficheMedia.f = await api(`/api/bibliotheque/element?cle=${encodeURIComponent(ficheMedia.cle)}&langue=${LANGUE}`);
     await chargerHistorique();
     rendreFiche();
+    if (refocus) elementFiche().querySelector(refocus)?.focus({ preventScroll: true });
   } catch {}
+}
+
+// ---------- supprimer des fichiers : deux fenêtres de confirmation ----------
+
+const enGo = (octets) => (octets >= 1e9 ? `${(octets / 1e9).toFixed(1)} ${t('Go')}` : `${Math.max(1, Math.round((octets || 0) / 1e6))} ${t('Mo')}`);
+const nomVersion = (v) => [v.resume, v.langue].filter(Boolean).join(' · ') || v.nom;
+
+// Ce qu'on peut effacer depuis la fiche : chaque version d'un film (et le film entier s'il en a plusieurs) ;
+// pour une série, la saison affichée, la série entière, ou un épisode.
+function choixSuppression(f) {
+  const somme = (vs) => vs.reduce((n, v) => n + (v.taille || 0), 0);
+  const choix = (titre, detail, versions, tout = false) => ({ titre, detail, ids: versions.map((v) => v.id), octets: somme(versions), tout });
+  const liste = [];
+  if (f.type === 'film') {
+    for (const v of f.versions) liste.push(choix(f.versions.length > 1 ? t('Version {v}', { v: nomVersion(v) }) : f.titre, `${enGo(v.taille)} · ${v.nom}`, [v], f.versions.length === 1));
+    if (f.versions.length > 1) liste.push(choix(t('Le film entier ({n} versions)', { n: f.versions.length }), enGo(somme(f.versions)), f.versions, true));
+    return liste;
+  }
+  const saison = f.saisons.find((s) => s.numero === ficheMedia?.saison) || f.saisons[0];
+  const deSaison = saison.episodes.flatMap((e) => e.versions);
+  const nb = saison.episodes.length;
+  liste.push(choix(t('Toute la saison : {nom}', { nom: saison.nom }), `${t(nb > 1 ? '{n} épisodes' : '{n} épisode', { n: nb })} · ${enGo(somme(deSaison))}`, deSaison, f.saisons.length === 1));
+  if (f.saisons.length > 1) {
+    const toutes = f.saisons.flatMap((s) => s.episodes.flatMap((e) => e.versions));
+    liste.push(choix(t('Toute la série ({n} saisons)', { n: f.saisons.length }), enGo(somme(toutes)), toutes, true));
+  }
+  for (const e of saison.episodes) {
+    const nom = /^Épisode \d+$/.test(e.titre) || !e.titre ? t('Épisode {n}', { n: e.numero }) : `${t('Épisode {n}', { n: e.numero })} · ${e.titre}`;
+    const seul = f.saisons.length === 1 && saison.episodes.length === 1 && e.versions.length === 1;
+    for (const v of e.versions) liste.push(choix(nom, `${e.versions.length > 1 ? `${nomVersion(v)} · ` : ''}${enGo(v.taille)}`, [v], seul));
+  }
+  return liste;
+}
+
+function fenetreSuppression() {
+  let d = $('#dlgSupprimer');
+  if (d) return d;
+  d = element('dialog', 'dlg-supprimer');
+  d.id = 'dlgSupprimer';
+  const form = element('form');
+  form.method = 'dialog';
+  const tete = element('div', 'dlg-tete');
+  tete.append(element('h2'));
+  form.append(tete, element('div', 'dlg-corps'), element('div', 'dlg-pied'));
+  d.append(form);
+  document.body.append(d);
+  return d;
+}
+
+function boutonFenetre(texte, classe, action) {
+  const b = element('button', `bouton ${classe}`, texte);
+  b.type = 'button';
+  b.addEventListener('click', action);
+  return b;
+}
+
+// Remplit la fenêtre ; « choisi » prend la sélection (jamais le bouton qui efface : deux appuis trop rapides
+// sur OK ne doivent rien effacer).
+function peindreSuppression(titre, corps, boutons, choisi) {
+  const d = fenetreSuppression();
+  d.querySelector('h2').textContent = titre;
+  d.querySelector('.dlg-corps').replaceChildren(...corps);
+  d.querySelector('.dlg-corps').scrollTop = 0;
+  const msg = element('span', 'msg');
+  d.querySelector('.dlg-pied').replaceChildren(msg, ...boutons);
+  if (!d.open) d.showModal();
+  (choisi || boutons[0]).focus({ preventScroll: true });
+  return msg;
+}
+
+const EXPLICATION_SUPPRESSION = () => t('Le fichier est effacé du PC : il disparaît de la bibliothèque sur la télé, le téléphone et l’ordinateur.');
+
+// Première fenêtre : quoi effacer (ou, s'il n'y a qu'un fichier, « Supprimer … ? »).
+function demanderSuppression(f) {
+  const choix = choixSuppression(f);
+  const fermer = () => fenetreSuppression().close();
+  if (choix.length === 1) {
+    const c = choix[0];
+    const annuler = boutonFenetre(t('Annuler'), '', fermer);
+    peindreSuppression(
+      t('Supprimer « {titre} » ?', { titre: f.titre }),
+      [element('p', 'sup-quoi', c.detail), element('p', 'aide', EXPLICATION_SUPPRESSION())],
+      [annuler, boutonFenetre(t('Supprimer…'), 'danger', () => confirmerSuppression(f, c))],
+      annuler,
+    );
+    return;
+  }
+  const liste = element('div', 'sup-liste');
+  for (const c of choix) {
+    const b = element('button', `sup-choix${c.tout ? ' tout' : ''}`);
+    b.type = 'button';
+    b.append(element('span', 'sup-titre', c.titre), element('span', 'sup-detail', c.detail));
+    b.addEventListener('click', () => confirmerSuppression(f, c));
+    liste.append(b);
+  }
+  peindreSuppression(
+    t('Que veux-tu supprimer ?'),
+    [element('p', 'aide', EXPLICATION_SUPPRESSION()), liste],
+    [boutonFenetre(t('Annuler'), '', fermer)],
+    liste.firstChild,
+  );
+}
+
+// Deuxième fenêtre : la confirmation définitive, « Non, garder » sélectionné.
+function confirmerSuppression(f, c) {
+  const d = fenetreSuppression();
+  const garder = boutonFenetre(t('Non, garder'), '', () => d.close());
+  const effacer = boutonFenetre(t('Oui, effacer'), 'danger confirmer', async () => {
+    garder.disabled = effacer.disabled = true;
+    msg.className = 'msg';
+    msg.textContent = t('Suppression…');
+    try {
+      const r = await api('/api/bibliotheque/supprimer', { method: 'POST', body: JSON.stringify({ cle: f.cle, versions: c.ids }) });
+      d.close();
+      annoncer(t('Supprimé : {quoi} · {taille} libérés', { quoi: f.type === 'serie' && !c.titre.includes(f.titre) ? `${f.titre} · ${c.titre}` : c.titre, taille: enGo(r.octets) }));
+      // Plus rien de ce film ou de cette série : la fiche se ferme, la bibliothèque se met à jour.
+      const reste = c.tout ? null : await api(`/api/bibliotheque/element?cle=${encodeURIComponent(f.cle)}&langue=${LANGUE}`).catch(() => null);
+      if (!ficheMedia || ficheMedia.cle !== f.cle) return;
+      if (!reste) return fermerFicheMedia();
+      ficheMedia.f = reste;
+      await chargerHistorique();
+      rendreFiche();
+      elementFiche().querySelector('.fm-supprimer')?.focus({ preventScroll: true });
+    } catch (e) {
+      garder.disabled = effacer.disabled = false;
+      msg.className = 'msg ko';
+      msg.textContent = e.message;
+      garder.focus({ preventScroll: true });
+    }
+  });
+  const msg = peindreSuppression(
+    t('Effacer définitivement ?'),
+    [element('p', 'sup-quoi', `${c.titre} · ${c.detail}`), element('p', 'aide', t('Impossible de revenir en arrière : le fichier ne sera pas mis à la corbeille.'))],
+    [garder, effacer],
+    garder,
+  );
+}
+
+function annoncer(texte) {
+  const m = element('div', 'lc-message', texte);
+  m.style.position = 'fixed';
+  document.body.append(m);
+  setTimeout(() => m.remove(), 5000);
 }
 
 // ---------- lancer la lecture ----------
