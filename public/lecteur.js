@@ -284,6 +284,9 @@ function construireLecteur() {
     attente.hidden = true;
     if (!L.aJoue) L.premiereImage = performance.now();
     L.aJoue = true;
+    L.pauseDepuis = 0;
+    L.positionPause = null;
+    L.fluxCoupe = false;
     clearTimeout(L.gardeImage);
     clearTimeout(L.surveillance);
     L.essais = 0;
@@ -302,6 +305,11 @@ function construireLecteur() {
     }, 15_000);
   });
   ecouter('pause', () => {
+    // Depuis quand et où : une longue pause a vu son flux coupé par le PC (reprise : nouveau flux à cet endroit).
+    if (!video.ended && !L.pauseDepuis) {
+      L.pauseDepuis = performance.now();
+      L.positionPause = tempsActuel();
+    }
     majBoutonLecture();
     montrerControles(true);
     sauverPosition(true);
@@ -310,6 +318,8 @@ function construireLecteur() {
   ecouter('ended', () => {
     // Fin des données avant la fin du film : le flux a été coupé (réseau, PC), ce n'est pas la fin.
     if (L.session?.mode !== 'direct' && L.duree - tempsActuel() > 40) {
+      // Coupé pendant une pause ou avec l'appli derrière : rien d'anormal, il repart à la reprise.
+      if (pauseOuMasquee()) return noterFluxCoupe();
       signaler('flux terminé avant la fin, reprise');
       return reprendreFlux(t('Connexion interrompue : reprise…'));
     }
@@ -355,6 +365,9 @@ function echantillonner() {
   const h = L.horloge || (L.horloge = { pos: ct, ct, a: maintenant, fige: 0 });
   const ecoule = maintenant - h.a;
   h.a = maintenant;
+  // Relevés toutes les 250 ms : un écart bien plus long, c'est la page suspendue (appli passée derrière, la télé relance
+  // la vidéo au retour avant de rendre la page visible). Ce temps-là n'avance pas l'horloge et ne fait pas une heure figée.
+  if (ecoule > 1500) return;
   const joue = L.session && L.session.mode !== 'direct' && L.cible == null && L.aJoue && !v.paused && !v.ended && !v.seeking && v.readyState >= 3;
   if (Math.abs(ct - h.ct) > 0.01) {
     h.ct = ct;
@@ -389,6 +402,7 @@ async function demarrer(position, { forcerConversion = false } = {}) {
   etat.cible = position;
   etat.aJoue = false;
   etat.horloge = null;
+  etat.pauseVoulue = false; // un nouveau flux démarre en lecture
   clearTimeout(etat.gardeImage);
   majTemps();
   try {
@@ -445,7 +459,13 @@ function reprendreFlux(texte) {
 function erreurVideo() {
   if (!L || !L.session) return;
   const code = L.video.error?.code;
-  if (code === 2) return reprendreFlux(t('Connexion interrompue : reprise…')); // erreur réseau
+  // Flux interrompu en cours de route (réseau, PC, flux coupé faute de lecture, puis refusé par le PC) : erreur
+  // réseau, ou « source illisible » alors que ce flux a déjà joué. Pendant une pause, ou l'appli derrière : rien
+  // d'anormal, il repart à la reprise.
+  if (code === 2 || (code === 4 && L.aJoue && L.session.mode !== 'direct')) {
+    if (L.session.mode !== 'direct' && pauseOuMasquee()) return noterFluxCoupe();
+    return reprendreFlux(t('Connexion interrompue : reprise…'));
+  }
   // Le navigateur ne lit finalement pas ce flux (codec annoncé mais refusé) : on repasse en conversion H.264.
   if (L.essais < 1 && code !== 1) {
     L.essais++;
@@ -529,9 +549,62 @@ const demarrage = () => !!L && (!L.aJoue || performance.now() - (L.premiereImage
 function basculerLecture() {
   if (!L) return;
   if (L.video.paused) {
-    if (L.session || L.aJoue) L.video.play().catch(() => {});
-  } else if (!demarrage()) L.video.pause();
+    if (L.session || L.aJoue) reprendreLecture();
+  } else if (!demarrage()) mettreEnPause();
 }
+
+// Pause voulue (bouton, OK, touche Pause) : pas celle que la télé fait d'elle-même quand l'appli passe derrière.
+function mettreEnPause() {
+  if (!L) return;
+  L.pauseVoulue = true;
+  L.video.pause();
+}
+
+// Flux recopié ou converti (pas en lecture directe) qu'il faut relancer pour reprendre : le PC coupe un flux que
+// l'appareil ne lit plus depuis 2 minutes (src/lecture.mjs, FLUX_INACTIF) ; une télé arrête de lire quelques
+// secondes après une pause, et ferme le flux quand l'appli passe derrière (touche Maison). Relire l'ancienne adresse
+// ferait repartir le PC du début de la session (refusé depuis) : on demande un nouveau flux à l'endroit de la pause.
+const PAUSE_FLUX_COUPE = 90_000;
+function fluxARelancer() {
+  if (!L?.session || L.session.mode === 'direct') return false;
+  return !!L.fluxCoupe || (L.pauseDepuis > 0 && performance.now() - L.pauseDepuis > PAUSE_FLUX_COUPE);
+}
+function reprendreLecture() {
+  if (!L) return;
+  L.pauseVoulue = false;
+  if (!fluxARelancer()) return L.video.play().catch(() => {});
+  const position = L.positionPause ?? tempsActuel();
+  L.fluxCoupe = false;
+  demarrer(position);
+}
+// Le flux s'est arrêté (coupé par le PC, ou par la télé avec l'appli derrière) alors qu'on ne regardait pas : pas
+// d'anomalie ni de reprise tout de suite ; il sera relancé au bon endroit à la reprise.
+const pauseOuMasquee = () => !!L && (!!L.pauseVoulue || !!L.masquee || document.hidden);
+function noterFluxCoupe() {
+  if (!L) return;
+  if (L.positionPause == null) L.positionPause = tempsActuel();
+  L.fluxCoupe = true;
+}
+
+// Télé : l'appli passe derrière (touche Maison, autre appli) puis revient. La télé coupe le flux en arrière-plan et
+// le redemande au retour depuis le début de la session : on note l'endroit, puis on relance un flux à cet endroit
+// (tout de suite si la vidéo jouait, à la reprise si elle était en pause).
+document.addEventListener('visibilitychange', () => {
+  if (!L?.session || L.session.mode === 'direct' || !L.caps.tele) return;
+  if (document.hidden) {
+    if (!L.masquee) L.masquee = { position: tempsActuel(), jouait: !L.pauseVoulue && !L.video.ended && !L.presence && L.aJoue };
+    L.fluxCoupe = true;
+    return;
+  }
+  if (!L.masquee) return;
+  const { position, jouait } = L.masquee;
+  L.masquee = null;
+  if (jouait) {
+    L.fluxCoupe = false;
+    return demarrer(position);
+  }
+  L.positionPause = position;
+});
 function majBoutonLecture() {
   if (!L) return;
   L.lecture.innerHTML = L.video.paused ? ICONES_LC.lecture : ICONES_LC.pause;
@@ -1001,8 +1074,9 @@ document.addEventListener(
       stop();
       montrerControles();
       if (media === 'pp') basculerLecture();
-      else if (media === 'lecture') L.video.play().catch(() => {});
-      else if (media === 'pause' && !demarrage()) L.video.pause();
+      else if (media === 'lecture') {
+        if (L.video.paused) reprendreLecture();
+      } else if (media === 'pause' && !demarrage()) mettreEnPause();
       else if (media === 'stop') fermerLecteur();
       else if (media === 'avance') sauterEnRafale(1, 30);
       else if (media === 'recul') sauterEnRafale(-1, 30);

@@ -128,11 +128,21 @@ function lecteurConstruit() {
     }
     return el;
   };
+  const surDocument = {};
+  let maintenant = 10_000;
   const ctx = {
     window: {},
-    document: { addEventListener() {}, createElement: faux, body: { append() {}, classList: classes() }, activeElement: null, fullscreenEnabled: false, fullscreenElement: null },
+    document: {
+      addEventListener: (type, f) => (surDocument[type] ||= []).push(f),
+      createElement: faux,
+      body: { append() {}, classList: classes() },
+      activeElement: null,
+      fullscreenEnabled: false,
+      fullscreenElement: null,
+      hidden: false,
+    },
     history: { state: null, pushState(s) { this.state = s; }, back() {} },
-    performance: { now: () => 10_000 },
+    performance: { now: () => maintenant },
     setTimeout: () => 0,
     clearTimeout: () => {},
     setInterval: () => 0,
@@ -165,7 +175,13 @@ function lecteurConstruit() {
     lireSuivant: (s) => ctx.ouvrirLecteur(episode(s.cleLecture, 'f2')),
   });
   ctx.ouvrirLecteur(episode('e1', 'f1'));
-  return { ctx, appels, lecteur: () => vm.runInContext('L', ctx) };
+  const touche = (key) => (surDocument.keydown || []).forEach((f) => f({ key, repeat: false, preventDefault() {}, stopPropagation() {} }));
+  // L'appli passe derrière (touche Maison) ou revient.
+  const visibilite = (cache) => {
+    ctx.document.hidden = cache;
+    (surDocument.visibilitychange || []).forEach((f) => f({ type: 'visibilitychange' }));
+  };
+  return { ctx, appels, lecteur: () => vm.runInContext('L', ctx), touche, visibilite, avancer: (ms) => (maintenant += ms) };
 }
 const attendreTaches = () => new Promise((r) => setImmediate(r));
 
@@ -202,4 +218,106 @@ test('« Voulez-vous continuer à regarder ? » : OK tenu ne choisit « Oui » q
   touche('Enter', { repeat: true });
   touche('Enter', { repeat: true });
   assert.equal(oui, 1);
+});
+
+// Flux recopié ou converti : le PC le coupe quand la télé ne le lit plus depuis 2 minutes (en pause, elle arrête de
+// lire au bout de quelques secondes), et la télé le ferme quand l'appli passe derrière. Relire l'ancienne adresse
+// ferait repartir le PC du début de la session : la reprise demande un nouveau flux à l'endroit atteint.
+const demandesFlux = (appels) => appels.filter((a) => a.url === '/api/lecture').map((a) => Math.round(a.corps.position));
+const anomalies = (appels) => appels.filter((a) => a.url === '/api/lecture/journal');
+
+// Lecteur ouvert sur un flux recopié qui joue depuis un moment, à « position » secondes.
+async function enLecture(position) {
+  const l = lecteurConstruit();
+  await attendreTaches();
+  const v = l.lecteur().video;
+  v.currentTime = position;
+  v.emettre('playing');
+  l.avancer(5000); // au-delà du démarrage (pause permise)
+  l.appels.length = 0;
+  return { ...l, v };
+}
+// Pause à la télécommande (OK), comme la page la voit : appel à pause() puis événement « pause ».
+function pauseOK(l) {
+  l.touche('Enter');
+  assert.equal(l.v.paused, true, 'OK met en pause');
+  l.v.emettre('pause');
+}
+
+test('pause plus longue que la coupure du PC, puis OK : nouveau flux à l’endroit de la pause', async () => {
+  const l = await enLecture(300);
+  pauseOK(l);
+  l.appels.length = 0;
+  l.avancer(100_000);
+  l.touche('Enter');
+  assert.deepEqual(demandesFlux(l.appels), [300]);
+  assert.deepEqual(anomalies(l.appels), []);
+});
+
+test('pause courte puis OK : le même flux reprend, sans nouvelle demande', async () => {
+  const l = await enLecture(300);
+  pauseOK(l);
+  l.appels.length = 0;
+  l.avancer(10_000);
+  l.touche('Enter');
+  assert.equal(l.v.paused, false);
+  assert.deepEqual(demandesFlux(l.appels), []);
+});
+
+test('flux coupé pendant la pause (erreur réseau, fin des données) : ni anomalie ni reprise, puis OK repart au bon endroit', async () => {
+  const l = await enLecture(300);
+  pauseOK(l);
+  l.appels.length = 0;
+  l.v.error = { code: 2 };
+  l.v.emettre('error');
+  l.v.error = null;
+  l.v.emettre('ended');
+  assert.deepEqual(l.appels.map((a) => a.url), [], 'rien demandé, rien signalé pendant la pause');
+  l.avancer(10_000);
+  l.touche('Enter');
+  assert.deepEqual(demandesFlux(l.appels), [300]);
+  assert.deepEqual(anomalies(l.appels), []);
+});
+
+test('télé : appli passée derrière pendant la lecture (touche Maison), puis revenue : flux relancé à l’endroit atteint', async () => {
+  const l = await enLecture(120);
+  l.visibilite(true);
+  l.v.paused = true; // la télé met la vidéo en pause d'elle-même
+  l.v.emettre('pause');
+  assert.deepEqual(demandesFlux(l.appels), [], 'rien relancé en arrière-plan');
+  l.appels.length = 0;
+  l.avancer(600_000);
+  l.visibilite(false);
+  assert.deepEqual(demandesFlux(l.appels), [120]);
+});
+
+test('télé : appli passée derrière en pause : rien au retour, OK relance le flux à l’endroit de la pause', async () => {
+  const l = await enLecture(58);
+  pauseOK(l);
+  l.appels.length = 0;
+  l.visibilite(true);
+  l.avancer(30_000);
+  l.visibilite(false);
+  assert.deepEqual(demandesFlux(l.appels), [], 'toujours en pause au retour');
+  l.touche('Enter');
+  assert.deepEqual(demandesFlux(l.appels), [58]);
+});
+
+// Heure de la vidéo figée (télé Samsung) : détectée quand elle ne bouge plus 3 s alors que la vidéo joue. Le temps
+// passé avec l'appli derrière (minuteries suspendues, la télé relance la vidéo au retour) n'en est pas.
+test('heure figée : pas d’anomalie pour le temps passé avec l’appli derrière, toujours repérée en lecture', async () => {
+  const l = await enLecture(120);
+  Object.assign(l.v, { readyState: 4, seeking: false, paused: false });
+  const releve = () => vm.runInContext('echantillonner()', l.ctx);
+  releve();
+  l.avancer(20_000); // page suspendue 20 s, la vidéo n'a pas avancé
+  releve();
+  assert.deepEqual(anomalies(l.appels), [], 'pas d’heure figée après une suspension');
+  assert.equal(l.lecteur().horlogeLecteur, undefined);
+  for (let i = 0; i < 14; i++) {
+    l.avancer(250);
+    releve();
+  }
+  assert.equal(anomalies(l.appels).length, 1, 'heure figée 3 s en lecture : signalée');
+  assert.equal(l.lecteur().horlogeLecteur, true);
 });

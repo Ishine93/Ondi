@@ -131,10 +131,17 @@ function envoyerAvecDuree(sortie, res, secondes) {
 const AVANCE_INITIALE = 90;
 const VITESSE_FENETRE = 4;
 
+// Flux qu'aucun appareil ne lit plus depuis ce délai : coupé (ffmpeg arrêté, connexion fermée). Mesuré sur la télé
+// Samsung (10/12) : en lecture, elle lit sans cesse (jamais plus de 5 s sans rien lire, même à 2,5 Mbit/s) ; en pause,
+// elle arrête de lire au bout de 5 s. Deux minutes laissent une grande marge à la lecture et libèrent vite une télé
+// bloquée ; une pause plus longue reprend sur un nouveau flux (public/lecteur.js, PAUSE_FLUX_COUPE, 90 s).
+export const FLUX_INACTIF = 2 * 60_000;
+
 export class Lecture {
-  constructor({ bibliotheque, dossierCache, journal = () => {} }) {
+  constructor({ bibliotheque, dossierCache, journal = () => {}, inactif = FLUX_INACTIF }) {
     this.bibliotheque = bibliotheque;
     this.journal = journal;
+    this.inactif = inactif;
     this.dossierSousTitres = path.join(dossierCache, 'sous-titres');
     this.sessions = new Map(); // id → session
     this.extractions = new Map(); // fichierId → promesse
@@ -377,6 +384,12 @@ export class Lecture {
       res.writeHead(404);
       return res.end();
     }
+    // Flux coupé faute de lecture : le refaire repartirait du début de la session, pas de l'endroit atteint. Refusé :
+    // la page en demande un nouveau à la bonne position (public/lecteur.js, reprendreLecture).
+    if (s.coupe) {
+      res.writeHead(410, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
     // Une seule lecture par session : un nouvel appel (le navigateur qui relance) arrête l'ancienne.
     if (s.processus) s.processus.kill('SIGKILL');
     this.arreterExtractions();
@@ -391,7 +404,27 @@ export class Lecture {
     res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store', 'Accept-Ranges': 'none' });
     // Durée de ce qui reste à lire (+ 2 s de marge : annoncer moins que la réalité arrêterait l'horloge avant la fin).
     envoyerAvecDuree(p.stdout, res, s.duree ? Math.max(1, s.duree - s.debut + 2) : 0);
+    // Appareil qui ne lit plus rien (vidéo en pause, ou lecteur de la télé bloqué) : au bout de « inactif », le flux
+    // est coupé, ffmpeg arrêté et la connexion fermée. Le 09/12, la télé Samsung est restée figée (toute l'appli, puis
+    // l'accueil de la télé) tant que ce flux restait ouvert, 83 minutes, jusqu'à ce que l'arrêt du PC le coupe. La page
+    // relance le flux au bon endroit quand on reprend la lecture. « Lu » : ffmpeg peut de nouveau écrire (il est
+    // retenu tant que l'appareil ne lit pas), ou ce qui attendait d'être envoyé diminue.
+    let dernier = Date.now();
+    let attente = 0;
+    p.stdout.on('data', () => (dernier = Date.now()));
+    const surveillance = setInterval(() => {
+      if (res.destroyed || res.writableFinished) return clearInterval(surveillance);
+      const reste = res.writableLength;
+      if (reste < attente) dernier = Date.now();
+      attente = reste;
+      if (Date.now() - dernier < this.inactif) return;
+      clearInterval(surveillance);
+      s.coupe = true;
+      if (!p.killed && p.exitCode === null) p.kill('SIGKILL');
+      res.destroy();
+    }, Math.min(5000, Math.max(50, this.inactif / 10)));
     const fin = () => {
+      clearInterval(surveillance);
       if (!p.killed && p.exitCode === null) p.kill('SIGKILL');
     };
     req.on('close', fin);

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -94,6 +95,84 @@ test('flux : son et image synchrones même pour un lecteur qui ignore les listes
       assert.deepEqual(ecarts(sortie), e);
     }
   } finally {
+    fs.rmSync(dossier, { recursive: true, force: true });
+  }
+});
+
+// Appareil qui ne lit plus son flux (vidéo en pause, ou télé bloquée dans son lecteur vidéo comme le 09/12, toute
+// l'appli figée tant que le flux restait ouvert) : coupé au bout du délai, ffmpeg arrêté, et le refaire est refusé
+// (il repartirait du début de la session). Un appareil qui lit, même lentement, garde son flux.
+test('flux : coupé quand l\'appareil ne lit plus, gardé tant qu\'il lit', { skip: !ffmpegPresent && 'ffmpeg absent', timeout: 120_000 }, async () => {
+  const dossier = fs.mkdtempSync(path.join(os.tmpdir(), 'ondi-inactif-'));
+  const serveur = http.createServer();
+  let l = null;
+  const clients = [];
+  const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const source = path.join(dossier, 'source.mkv');
+    execFileSync(OUTILS.ffmpeg, [
+      '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=25:d=20', '-f', 'lavfi', '-i', 'sine=d=20',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '40M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source,
+    ], { windowsHide: true });
+    const sonde = await sonder(source);
+    l = new Lecture({ bibliotheque: { fichier: () => ({ id: 's', chemin: source, sonde }) }, dossierCache: dossier, inactif: 1500 });
+    serveur.on('request', (req, res) => l.flux(req.url.slice(1), req, res));
+    await new Promise((ok) => serveur.listen(0, '127.0.0.1', ok));
+    const session = async () => {
+      const r = await l.preparer({ fichierId: 's', position: 0, audio: 0, caps: { debitMax: 120 } });
+      assert.equal(r.mode, 'remux');
+      return r.session;
+    };
+    const ouvrir = (id) =>
+      new Promise((ok, ko) => {
+        const req = http.get(`http://127.0.0.1:${serveur.address().port}/${id}`, { agent: false }, ok).on('error', ko);
+        clients.push(req);
+      });
+
+    // Lit le début puis s'arrête : ffmpeg arrêté et connexion fermée (le client, repris, reçoit la fin du flux).
+    const id = await session();
+    const rep = await ouvrir(id);
+    assert.equal(rep.statusCode, 200);
+    rep.on('error', () => {});
+    rep.once('data', () => rep.pause());
+    const t0 = Date.now();
+    while (l.actifs.size && Date.now() - t0 < 20_000) await attendre(100);
+    assert.equal(l.actifs.size, 0, 'ffmpeg arrêté quand plus rien n\'est lu');
+    let recu = 0;
+    const fini = new Promise((ok) => {
+      rep.on('data', (d) => (recu += d.length));
+      rep.socket.on('close', ok);
+    });
+    rep.resume();
+    assert.ok(await Promise.race([fini.then(() => true), attendre(5000).then(() => false)]), 'connexion fermée');
+    assert.ok(recu < fs.statSync(source).size, 'flux coupé avant la fin');
+    // Le refaire (la télé qui relit la même adresse) : refusé.
+    const encore = await ouvrir(id);
+    assert.equal(encore.statusCode, 410);
+    encore.resume();
+
+    // Lit au fur et à mesure, par petits morceaux, sans jamais s'arrêter longtemps : gardé.
+    const lent = await ouvrir(await session());
+    assert.equal(lent.statusCode, 200);
+    let coupe = false;
+    lent.socket.on('close', () => (coupe = true));
+    const actifs = l.actifs.size;
+    lent.on('error', () => {});
+    // Un morceau toutes les 50 ms, comme un lecteur qui joue et lit au fur et à mesure.
+    lent.on('data', () => {
+      lent.pause();
+      setTimeout(() => lent.resume(), 50);
+    });
+    await attendre(5000);
+    assert.equal(coupe, false, 'flux lu lentement gardé');
+    assert.equal(l.actifs.size, actifs, 'son ffmpeg toujours là');
+    lent.destroy();
+  } finally {
+    for (const c of clients) c.destroy();
+    l?.arreterTout();
+    serveur.closeAllConnections();
+    serveur.close();
+    await attendre(300);
     fs.rmSync(dossier, { recursive: true, force: true });
   }
 });
